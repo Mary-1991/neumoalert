@@ -10,6 +10,7 @@ import random
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, Mapping
 
 import pandas as pd
 from sqlalchemy import (
@@ -26,6 +27,7 @@ from sqlalchemy import (
     create_engine,
     select,
 )
+from sqlalchemy.engine import Connection
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "neumoalert_uploads"
@@ -156,6 +158,28 @@ def guardar_archivo(uploaded_file, rut: str, categoria: str) -> str | None:
 def obtener_registros(engine, tabla: Table) -> pd.DataFrame:
     with engine.connect() as conn:
         return pd.read_sql(select(tabla), conn)
+
+
+def guardar_o_actualizar_paciente(
+    conn: Connection,
+    paciente_id: str,
+    valores: Mapping[str, Any],
+    valores_iniciales: Mapping[str, Any],
+    *,
+    actualizar_existente: bool = False,
+) -> bool:
+    """Actualiza este paciente de la sesión o crea uno nuevo sin reemplazar otros RUT."""
+    if actualizar_existente:
+        resultado = conn.execute(
+            pacientes.update().where(pacientes.c.id == paciente_id).values(**valores)
+        )
+        if resultado.rowcount:
+            return False
+
+    conn.execute(
+        pacientes.insert().values(id=paciente_id, **valores_iniciales, **valores)
+    )
+    return True
 
 
 def insertar_casos_demo_si_vacia(engine, rf_predictor, fusion_fn) -> None:

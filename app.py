@@ -13,6 +13,7 @@ Prototipo académico demostrativo (Capstone SIC 2026). No sustituye la evaluaci�
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from datetime import datetime
@@ -35,6 +36,7 @@ from src.database import (
     guardar_archivo,
     imagenes,
     insertar_casos_demo_si_vacia,
+    guardar_o_actualizar_paciente,
     obtener_registros,
     pacientes,
     rut_aleatorio,
@@ -180,6 +182,16 @@ def load_metrics() -> dict:
 engine = get_db()
 metrics_data = load_metrics()
 cnn_status = detect_cnn_backend()
+if cnn_status["available"]:
+    cnn_status_label = f"🟢 Conectada ({cnn_status['path'].name})"
+elif cnn_status["path"] is not None:
+    cnn_status_label = (
+        "🔴 Modelo detectado, pero TensorFlow no puede iniciar"
+        if cnn_status["runtime_error"]
+        else f"🟠 Modelo detectado; falta instalar {cnn_status['dependency']}"
+    )
+else:
+    cnn_status_label = "🟡 Modo prueba (modelo no detectado)"
 
 try:
     insertar_casos_demo_si_vacia(engine, predict_clinical_rf, fusionar_predicciones)
@@ -233,14 +245,15 @@ PRESETS = {
 
 def generar_nuevo_rut_cb() -> None:
     st.session_state["f_rut"] = rut_aleatorio()
+    st.session_state["f_rut_guardado"] = None
 
 
 def init_form_state() -> None:
     if "f_rut" not in st.session_state:
         st.session_state["f_rut"] = rut_aleatorio()
-        apply_preset("paracetamol")
-    elif st.session_state.pop("regenerar_rut", False):
-        st.session_state["f_rut"] = rut_aleatorio()
+        st.session_state["f_fuente_pdf"] = "Sin informe por ahora"
+    st.session_state.setdefault("f_rut_guardado", None)
+    st.session_state.pop("regenerar_rut", None)
 
 
 def apply_preset(key: str) -> None:
@@ -339,7 +352,7 @@ st.sidebar.markdown(
     f"""
 - **Ficha Heckerling + Random Forest:** 🟢 Listo
 - **Lector PDF (4 categorías):** 🟢 Listo
-- **Red Neuronal Rx (CNN):** {"🟢 Conectada" if cnn_status["available"] else "🟡 Modo prueba (lista para enchufar)"}
+- **Red Neuronal Rx (CNN):** {cnn_status_label}
 """
 )
 st.sidebar.divider()
@@ -368,27 +381,26 @@ st.markdown(
 # PANTALLA 1: EVALUAR PACIENTE (SÚPER INTUITIVA Y GUIADA)
 # ============================================================
 if pagina == "🏠 Evaluar Paciente":
-    st.markdown("#### Prueba rápida con un clic *(o completa tus propios datos abajo)*")
-    b1, b2, b3, b4 = st.columns(4)
-    if b1.button("🔴 Neumonía grave (5/5)", width="stretch"):
-        apply_preset("grave")
-        st.rerun()
-    if b2.button("🟡 Tomó paracetamol (oculta fiebre)", width="stretch"):
-        apply_preset("paracetamol")
-        st.rerun()
-    if b3.button("🟢 Resfrío común (1/5)", width="stretch"):
-        apply_preset("resfrio")
-        st.rerun()
-    if b4.button("⚡ Discrepancia (Rx vs Informe)", width="stretch"):
-        apply_preset("discrepancia")
-        st.rerun()
+    st.subheader("Información del paciente")
+    with st.popover("Casos de demostración", icon=":material/science:"):
+        st.caption("Son datos ficticios para probar el flujo; no corresponden a pacientes reales.")
+        casos_demo = {
+            "grave": "Neumonía grave",
+            "paracetamol": "Fiebre enmascarada por antipirético",
+            "resfrio": "Cuadro compatible con resfrío",
+            "discrepancia": "Discrepancia entre Rx e informe",
+        }
+        caso_demo = st.selectbox(
+            "Selecciona un caso",
+            list(casos_demo),
+            format_func=lambda key: casos_demo[key],
+        )
+        if st.button("Cargar caso", width="stretch"):
+            apply_preset(caso_demo)
+            st.rerun()
 
-    st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
-
-    col_form, col_result = st.columns([1.22, 1.0], gap="large")
-
-    # ---------------- COLUMNA IZQUIERDA: ENTRADA GUIADA EN 2 PESTAÑAS ----------------
-    with col_form:
+    # ---------------- FICHA DEL PACIENTE EN 2 PESTAÑAS ----------------
+    with st.container():
         tab1, tab2 = st.tabs(["1️⃣ Ficha del Médico (Heckerling)", "2️⃣ Radiografía e Informe PDF"])
 
         with tab1:
@@ -404,8 +416,9 @@ if pagina == "🏠 Evaluar Paciente":
             with id4:
                 sexo = st.selectbox("Sexo", ["F", "M"], key="f_sexo")
 
-            # Criterios de ingreso (Sección A) compactos
-            with st.expander("📋 Criterios de ingreso al protocolo (Sección A — deben cumplirse los 3)", expanded=False):
+            # Criterios de ingreso (Sección A), visibles durante la evaluación
+            with st.container(border=True):
+                st.markdown("##### 📋 Criterios de ingreso al protocolo (Sección A — deben cumplirse los 3)")
                 ia1, ia2, ia3 = st.columns(3)
                 c_adulto = ia1.checkbox("18 años o más", value=edad >= 18)
                 c_sint = ia2.checkbox("Síntoma resp. < 14 días o fiebre", value=True)
@@ -459,7 +472,8 @@ if pagina == "🏠 Evaluar Paciente":
             with ex3:
                 conciencia = st.checkbox("Compromiso conciencia", key="f_compromiso_conciencia", help="Glasgow < 15 o desorientación nueva")
 
-            with st.expander("➕ Enfermedades previas (Sección B) y signos poco frecuentes (Matidez / Egofonía / Soplo)", expanded=False):
+            with st.container(border=True):
+                st.markdown("##### B. Enfermedades previas y signos focales")
                 st.caption("Marca solo si están presentes en el paciente:")
                 b_col1, b_col2 = st.columns(2)
                 with b_col1:
@@ -486,16 +500,24 @@ if pagina == "🏠 Evaluar Paciente":
                 horizontal=True,
             )
 
-            st.markdown("##### 🩻 Radiografía de tórax (Red Neuronal CNN de Sebastián)")
+            st.markdown("##### 🩻 Radiografía de tórax (Red Neuronal CNN)")
+            if cnn_status["runtime_error"]:
+                st.warning(cnn_status["runtime_error"])
             rx_file = st.file_uploader("Subir imagen de radiografía (opcional para probar)", type=["jpg", "jpeg", "png", "dcm"])
             usar_slider_cnn = st.checkbox(
-                "Ingresar/simular porcentaje de la Red Neuronal (CNN)",
+                "Ingresar probabilidad CNN manualmente",
                 value=not cnn_status["available"],
-                help="Mientras se enchufa el archivo .keras/.pt de Sebastián, puedes ingresar el % que entrega su modelo en Colab.",
+                help="Esta entrada no ejecuta el modelo local. Úsala solo para pruebas o para registrar la probabilidad que entregó una inferencia externa.",
             )
             cnn_manual_prob = None
             if usar_slider_cnn:
-                cnn_pct = st.slider("Probabilidad que arroja la Red Neuronal (CNN) (%)", 0, 100, key="f_cnn_pct")
+                cnn_pct = st.slider(
+                    "Probabilidad CNN manual (%)",
+                    0,
+                    100,
+                    key="f_cnn_pct",
+                    help="Valor manual de prueba o proveniente de una inferencia externa; no es una predicción del modelo local.",
+                )
                 cnn_manual_prob = cnn_pct / 100.0
 
             st.divider()
@@ -551,6 +573,10 @@ if pagina == "🏠 Evaluar Paciente":
     rf_res = predict_clinical_rf(datos_paciente)
     rx_bytes = rx_file.getvalue() if (rx_file is not None and not rx_file.name.lower().endswith(".dcm")) else None
     cnn_res = predict_cnn(image_source=rx_bytes, manual_cnn_prob=cnn_manual_prob)
+    if cnn_res["modo"] == "ERROR_KERAS":
+        st.error(cnn_res["detalle"], title="No se pudo analizar la radiografía")
+    elif rx_file is not None and rx_file.name.lower().endswith(".dcm"):
+        st.warning("El archivo DICOM se puede guardar, pero la CNN requiere una imagen JPG o PNG para analizarla.")
 
     if pdf_bytes is not None:
         nlp_res = analizar_pdf_completo(pdf_bytes)
@@ -577,103 +603,8 @@ if pagina == "🏠 Evaluar Paciente":
         es_antecedente_previo=bool(nlp_res.get("es_antecedente_previo", False)),
     )
 
-    # ---------------- COLUMNA DERECHA: VEREDICTO CLARO SIEMPRE VISIBLE ----------------
-    with col_result:
-        v_cls = {"ROJO": "verdict-red", "AMARILLO": "verdict-yellow", "VERDE": "verdict-green"}[fusion["prioridad"]]
-        st.markdown(
-            f"""
-        <div class="verdict-box {v_cls}">
-            <div class="verdict-kicker">Resultado Integrado NEUMOALERT · {fusion['modo_aplicado']}</div>
-            <div class="verdict-main">{fusion['prob_integrada']:.0%} &nbsp; {priority_badge(fusion['prioridad'])}</div>
-            <div class="verdict-text"><b>Recomendación:</b> {fusion['accion_sugerida']}</div>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
-
-        # Alerta clara de concordancia / discrepancia
-        conc = fusion["concordancia"]
-        if conc["color"] == "rojo":
-            st.error(f"**⚠️ {conc['estado']}:** {conc['mensaje']}")
-        elif conc["color"] == "amarillo":
-            st.warning(f"**🔎 {conc['estado']}:** {conc['mensaje']}")
-        elif conc["color"] == "verde":
-            st.success(f"**✅ {conc['estado']}:** {conc['mensaje']}")
-        else:
-            st.info(f"**ℹ️ {conc['estado']}:** {conc['mensaje']}")
-
-        # 3 mini-tarjetas simples
-        mc1, mc2, mc3 = st.columns(3)
-        with mc1:
-            st.markdown(
-                f"""
-            <div class="mini-card">
-                <div class="mini-title">📋 Clínica (RF)</div>
-                <div class="mini-num">{rf_res['prob_rf']:.0%}</div>
-                <div class="mini-sub">Heckerling: <b>{rf_res['heckerling']['puntaje']}/5</b></div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with mc2:
-            cnn_str = f"{cnn_res['prob_cnn']:.0%}" if cnn_res["prob_cnn"] is not None else "—"
-            st.markdown(
-                f"""
-            <div class="mini-card">
-                <div class="mini-title">🩻 Radiografía</div>
-                <div class="mini-num">{cnn_str}</div>
-                <div class="mini-sub">{"CNN real" if cnn_status["available"] else "Valor CNN (prueba)"}</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with mc3:
-            nlp_str = f"{nlp_res['prob_nlp']:.0%}" if nlp_res.get("prob_nlp") is not None else "—"
-            st.markdown(
-                f"""
-            <div class="mini-card">
-                <div class="mini-title">📄 Informe PDF</div>
-                <div class="mini-num" style="font-size:1.18rem; padding-top:0.2rem;">{nlp_res['clase_nlp']}</div>
-                <div class="mini-sub">Score NLP: <b>{nlp_str}</b></div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-
-        render_signal_bar(
-            rf_res["prob_rf"],
-            cnn_res["prob_cnn"],
-            nlp_res["prob_nlp"] if (nlp_res.get("es_valido_paciente") and not nlp_res.get("es_antecedente_previo") and "Antes" not in modo_eval) else None,
-            fusion["prob_integrada"],
-        )
-
-        # Explicación en español cotidiano
-        exp = rf_res["explicacion"]
-        with st.expander("💡 ¿Por qué dio este resultado? (Explicación clínica + palabras del PDF)", expanded=True):
-            if exp["a_favor"]:
-                st.markdown("**Señales a favor de sospecha:** " + " · ".join(exp["a_favor"][:5]))
-            if exp["en_contra"]:
-                st.markdown("**Señales en contra de neumonía:** " + " · ".join(exp["en_contra"]))
-            for nota in exp["notas"]:
-                st.info(nota)
-
-            if nlp_res.get("tipo_documento") == "PROTOCOLO O GUÍA CLÍNICA":
-                st.warning("📄 El PDF cargado es una guía médica teórica, no un informe de paciente (filtrado automáticamente).")
-            elif nlp_res.get("palabras_clave"):
-                st.markdown("**Palabras clave detectadas en el informe PDF:**")
-                render_keyword_chips(nlp_res["palabras_clave"])
-
-        if nlp_res.get("hallazgos"):
-            with st.expander(f"🔎 Ver frases exactas leídas del PDF ({pdf_name or 'texto'})", expanded=False):
-                df_h = pd.DataFrame(
-                    [
-                        {"Categoría": h["estado"], "Palabras clave": ", ".join(h["palabras_clave"]) or "—", "Frase": h["oracion"]}
-                        for h in nlp_res["hallazgos"]
-                    ]
-                )
-                st.dataframe(df_h, width="stretch", hide_index=True)
-
-        # Guardar en base de datos
+    # Guardar los datos y resultados calculados; el análisis completo queda en Historial y Radiólogo.
+    with st.container():
         if st.button("💾 Guardar paciente en la Cola de Urgencias", type="primary", width="stretch"):
             rut_clean = rut_val.strip().upper().replace(".", "")
             if not re.fullmatch(r"\d{7,8}-[\dK]", rut_clean):
@@ -693,23 +624,27 @@ if pagina == "🏠 Evaluar Paciente":
                         txt_doc = texto_libre.strip() or (
                             " | ".join(h["oracion"] for h in nlp_res["hallazgos"][:3]) if nlp_res.get("hallazgos") else nlp_res.get("resumen", "")
                         )
+                        valores_paciente = {
+                            "puntaje_heckerling": rf_res["heckerling"]["puntaje"],
+                            "prob_rf": rf_res["prob_rf"],
+                            "prob_cnn": cnn_res["prob_cnn"],
+                            "prob_nlp": nlp_res.get("prob_nlp"),
+                            "prob_integrada": fusion["prob_integrada"],
+                            "categoria_rx_nlp": nlp_res.get("clase_nlp", "Sin informe"),
+                            "concordancia_ia": fusion["concordancia"]["estado"],
+                            "prioridad": fusion["prioridad"],
+                            **datos_paciente,
+                        }
 
                         with engine.begin() as conn:
-                            conn.execute(
-                                pacientes.insert().values(
-                                    id=rut_clean,
-                                    puntaje_heckerling=rf_res["heckerling"]["puntaje"],
-                                    prob_rf=rf_res["prob_rf"],
-                                    prob_cnn=cnn_res["prob_cnn"],
-                                    prob_nlp=nlp_res.get("prob_nlp"),
-                                    prob_integrada=fusion["prob_integrada"],
-                                    categoria_rx_nlp=nlp_res.get("clase_nlp", "Sin informe"),
-                                    concordancia_ia=fusion["concordancia"]["estado"],
-                                    prioridad=fusion["prioridad"],
-                                    fecha_ingreso=fecha,
-                                    estado="En evaluación",
-                                    **datos_paciente,
-                                )
+                            paciente_nuevo = guardar_o_actualizar_paciente(
+                                conn,
+                                rut_clean,
+                                valores_paciente,
+                                {"fecha_ingreso": fecha, "estado": "En evaluación"},
+                                actualizar_existente=(
+                                    st.session_state.get("f_rut_guardado") == rut_clean
+                                ),
                             )
                             conn.execute(
                                 imagenes.insert().values(
@@ -736,19 +671,45 @@ if pagina == "🏠 Evaluar Paciente":
                                     fecha=fecha,
                                 )
                             )
-                            conn.execute(
-                                alertas.insert().values(
-                                    paciente_id=rut_clean,
-                                    prioridad=fusion["prioridad"],
-                                    motivo=fusion["motivo"],
-                                    estado_alerta="Pendiente" if fusion["prioridad"] in ("ROJO", "AMARILLO") else "Informativa",
-                                    fecha=fecha,
+                            valores_alerta = {
+                                "paciente_id": rut_clean,
+                                "prioridad": fusion["prioridad"],
+                                "motivo": fusion["motivo"],
+                                "estado_alerta": (
+                                    "Pendiente"
+                                    if fusion["prioridad"] in ("ROJO", "AMARILLO")
+                                    else "Informativa"
+                                ),
+                                "fecha": fecha,
+                            }
+                            alerta_existente_id = None
+                            if not paciente_nuevo:
+                                alerta_existente_id = conn.execute(
+                                    select(alertas.c.id)
+                                    .where(alertas.c.paciente_id == rut_clean)
+                                    .order_by(alertas.c.id.desc())
+                                    .limit(1)
+                                ).scalar_one_or_none()
+                            if alerta_existente_id is None:
+                                conn.execute(alertas.insert().values(**valores_alerta))
+                            else:
+                                conn.execute(
+                                    alertas.update()
+                                    .where(alertas.c.id == alerta_existente_id)
+                                    .values(**valores_alerta)
                                 )
-                            )
-                        st.success(f"✅ Paciente **{rut_clean}** guardado en urgencias (Prioridad {fusion['prioridad']}).")
-                        st.session_state["regenerar_rut"] = True
+                        st.session_state["f_rut_guardado"] = rut_clean
+                        accion = "guardado" if paciente_nuevo else "actualizado"
+                        st.success(
+                            f"✅ Paciente **{rut_clean}** {accion} en urgencias "
+                            f"(Prioridad {fusion['prioridad']})."
+                        )
                     except SQLAlchemyError as exc:
-                        st.error(f"No se pudo guardar (puede que el RUT ya exista). Haz clic en '🎲 Nuevo'. Detalle: {exc}")
+                        st.error(f"No se pudo guardar o actualizar al paciente. Detalle: {exc}")
+        st.caption(
+            "El RUT se conserva al guardar para agregar o actualizar la radiografía y el informe del mismo paciente. "
+            "Usa '🎲 Nuevo' para iniciar otro."
+        )
 
 
 # ============================================================
@@ -880,8 +841,24 @@ elif pagina == "🩻 Historial y Radiólogo":
             st.markdown("**Radiografías del paciente**")
             for _, img in imgs.iterrows():
                 path = img["ruta_imagen"]
-                if path and Path(path).exists() and Path(path).suffix.lower() in (".jpg", ".jpeg", ".png"):
-                    st.image(path, width="stretch")
+                if (
+                    isinstance(path, str)
+                    and path
+                    and Path(path).exists()
+                    and Path(path).suffix.lower() in (".jpg", ".jpeg", ".png")
+                ):
+                    image_path = Path(path)
+                    mime_type = (
+                        "image/png"
+                        if image_path.suffix.lower() == ".png"
+                        else "image/jpeg"
+                    )
+                    image_data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+                    st.html(
+                        f'<img src="data:{mime_type};base64,{image_data}" '
+                        'alt="Radiografía del paciente" '
+                        'style="max-width:100%;height:auto;">'
+                    )
                 else:
                     st.info(f"{img['tipo']} · Caso demostrativo sin imagen local adjunta.")
                 prob_i = f"{img['prob_ia']:.0%}" if pd.notna(img["prob_ia"]) else "Pendiente"
@@ -899,7 +876,18 @@ elif pagina == "🩻 Historial y Radiólogo":
         if not diags.empty:
             st.markdown("**Historial de informes y análisis NLP**")
             st.dataframe(
-                diags[["fecha", "tipo_documento", "categoria_rx", "prob_nlp", "palabras_clave", "diagnostico_final", "concordancia"]],
+                diags[
+                    [
+                        "fecha",
+                        "tipo_documento",
+                        "categoria_rx",
+                        "prob_nlp",
+                        "palabras_clave",
+                        "texto_medico",
+                        "diagnostico_final",
+                        "concordancia",
+                    ]
+                ].rename(columns={"texto_medico": "texto_leido"}),
                 width="stretch",
                 hide_index=True,
             )
@@ -1087,11 +1075,16 @@ elif pagina == "📊 Modelos IA y Resultados":
             st.markdown(f"{priority_badge(sim_res['prioridad'])} · **{sim_res['concordancia']['estado']}**: {sim_res['concordancia']['mensaje']}", unsafe_allow_html=True)
 
             st.divider()
-            st.markdown("##### 🔌 Conector listo para la Red Neuronal (CNN) de Sebastián")
+            st.markdown("##### 🔌 Conector listo para la Red Neuronal (CNN)")
             if cnn_status["available"]:
                 st.success(f"🟢 Modelo CNN conectado: `{cnn_status['path'].name}`")
+            elif cnn_status["path"] is not None:
+                st.warning(
+                    cnn_status["runtime_error"]
+                    or f"Se encontró `{cnn_status['path'].name}`, pero falta instalar `{cnn_status['dependency']}` para ejecutar la CNN."
+                )
             else:
-                st.info("Cuando Sebastián exporte su CNN en Colab, solo debe guardarla en `models/cnn_pneumonia.keras` (o `.pt`) y se activa automáticamente.")
+                st.info("Cuando Sebastián exporte su CNN, guárdala en `models/modelscnn_pneumonia.keras` para activarla automáticamente.")
 
         st.divider()
         st.caption(f"ℹ️ **Transparencia académica:** {metrics_data.get('nota_academica', '')}")

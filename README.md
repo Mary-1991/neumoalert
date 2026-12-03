@@ -17,7 +17,7 @@ En servicios de urgencia, el personal médico enfrenta sobrecarga y demoras para
 2. **NLP Clínico sobre Informes Radiológicos PDF (`src/nlp_radiology.py`)**  
    Extrae texto con PyMuPDF (+ respaldo OCR opcional), bloquea automáticamente guías/protocolos teóricos, detecta palabras clave radiológicas respetando negaciones y clasifica informes en las **4 categorías exactas de la Sección E del estudio**: `Sin neumonía`, `Posible`, `Probable` y `Definitiva` (**95,5% Accuracy y F1 Macro**, 0 errores graves entre `Sin neumonía` y `Definitiva`).
 3. **Conector Red Neuronal Convolucional / CNN (`src/cnn_adapter.py`)**  
-   Adaptador *plug-and-play* para conectar la CNN de radiografías de tórax (`models/cnn_pneumonia.keras`, `.h5` o `.pt`), más modo de prueba interactivo.
+   Adaptador para el modelo Keras de radiografías de tórax (`models/modelscnn_pneumonia.keras`), con modo de prueba interactivo.
 4. **Motor de Fusión Multimodal (`src/multimodal_fusion.py`)**  
    - **Antes del informe (Triage):** une Ficha Clínica (Random Forest) + Radiografía (CNN).
    - **Con informe del radiólogo (Doble Chequeo):** suma el NLP del PDF y levanta alertas de **`DISCREPANCIA CRÍTICA`** si la radiografía y el texto del informe se contradicen.
@@ -35,6 +35,7 @@ neumoalert/
 │   ├── radiology_reports_dataset.csv   # Informes radiológicos en 4 categorías (1.000 registros sintéticos)
 │   └── sample_pdfs/                    # 5 PDFs ficticios listos para prueba en vivo
 ├── models/
+│   ├── modelscnn_pneumonia.keras        # Modelo CNN de radiografías (requiere TensorFlow)
 │   ├── rf_clinical_model.joblib        # Pipeline Random Forest entrenado
 │   ├── nlp_radiology_model.joblib      # Pipeline NLP TF-IDF + Regresión Logística (4 categorías)
 │   ├── model_metrics.json              # Métricas comparativas en Test Set
